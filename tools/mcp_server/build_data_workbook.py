@@ -37,16 +37,28 @@ d = json.load(open(args.payload))
 cls = json.load(open(args.classes))
 ck = json.load(open(args.checks)) if args.checks else (d.get("citation_checks") or {})
 rows = d["all_responses"]
+PLATFORM_ORDER = list(d.get("platforms") or ["ChatGPT", "Claude", "Gemini", "Perplexity", "Grok", "Meta AI"])  # payload order first; unknown platforms sort last
 BRAND = d.get("brand") or "the brand"
 RAW = args.rawrun_dir.rstrip("/") + "/"
 CLIENT = args.client; RUN_DATE = args.run_date or d.get("merged_at", "")[:10]
-branded = d["prompt_sets"]["branded"]; unb = d["prompt_sets"]["unbranded"]
-order = branded + unb
-pnum = {p: ("B%02d" % (i + 1) if p in branded else "U%02d" % (unb.index(p) + 1)) for i, p in enumerate(order)}
+_ps = d.get("prompt_sets") or {}
+branded = list(_ps.get("branded") or []); unb = list(_ps.get("unbranded") or [])
+HAS_SETS = bool(branded or unb)
+if HAS_SETS:
+    order = branded + unb
+    pnum = {p: ("B%02d" % (i + 1) if p in branded else "U%02d" % (unb.index(p) + 1)) for i, p in enumerate(order)}
+else:
+    # no branded/unbranded split in this payload (a lane-coded run): key prompts by their own code and lane
+    order = list(dict.fromkeys(r["prompt"] for r in rows))
+    _code = {r["prompt"]: (r.get("code") or "P%03d" % (order.index(r["prompt"]) + 1)) for r in rows}
+    _lane = {r["prompt"]: (r.get("lane") or r.get("basis") or "") for r in rows}
+    pnum = {p: _code[p] for p in order}
 pc = {r["url"]: r for r in csv.DictReader(open(RAW + "07_page_checks_per_url.csv"))}
 retrieved = collections.defaultdict(list)
 for r in csv.DictReader(open(RAW + "13_retrieved_pages.csv")):
     retrieved[(r["llm"], r["prompt_class"], r["answer_id"])].append(r)
+retrieved_any = collections.defaultdict(list)
+for k, v in retrieved.items(): retrieved_any[(k[0], k[2])] += v
 ans_ids = {(r["llm"], r["prompt"]): r["answer_id"] for r in csv.DictReader(open(RAW + "01_answers.csv"))}
 
 import os
@@ -62,7 +74,7 @@ LABEL = {"editorial": "Earned media (news, trade, business press)", "owned": f"B
          "reference": "Reference source (Wikipedia, encyclopedias)", "social": "Social media",
          "community": "Community / forum", "aggregator": "Aggregator, directory or data site",
          "institutional": "Government, regulator or association", "retail": "Retail / marketplace",
-         "reviews": "Review site", "namesake": "Unrelated company with a similar name"}
+         "reviews": "Review site", "namesake": "Unrelated namesake (place, organization, or company)"}
 DECIDED = {e["root"]: e.get("decision") for e in cls.get("_exceptions", [])}
 MANUAL = {k: v for k, v in (cls.get("_manual_checks") or {}).items()}   # optional {root: note} block in the classes file
 
@@ -77,27 +89,30 @@ dead = collections.Counter()
 for x in d.get("dropped_citations") or []: dead[(x["llm"], x["prompt"])] += 1
 
 MODEL = {"ChatGPT": "gpt-5-search-api", "Claude": "claude-sonnet-4-6", "Gemini": "gemini-2.5-flash (Google Search grounding)",
-         "Perplexity": "sonar-pro", "Grok": "grok-4.7 (xAI direct)"}
+         "Perplexity": "sonar-pro", "Grok": "grok-4.7 (xAI direct)"}   # fallback only; the served model_id the API reported wins when the row carries one
+def model_of(r):
+    return r.get("model_id") or MODEL.get(r["llm"], "")
 CELL_MAX = 49000
 
 wb = Workbook()
 ws = wb.active; ws.title = "Answers"
-H1 = ["Prompt #", "Prompt set", "Prompt", "Platform", "Model", "Search ran (grounded)", "Retrieval evidence (agent searches / pages read / claims supported)",
+SETCOL = "Prompt set" if HAS_SETS else "Lane"
+H1 = ["Prompt #", SETCOL, "Prompt", "Platform", "Model", "Search ran (grounded)", "Retrieval evidence (agent searches / pages read / claims supported)",
       "Response preview (first 200 characters)", "Full response (collapsible column: use the +/- above the column letters)", "Response characters", "Citations kept (after dedupe)", "Links written in the answer text",
       "Citations supplied through the API citation channel (not in the text)", "Demasked from a Google redirect",
       "Pages read but not cited", "Duplicates removed (identical page in one answer)", "Dead links dropped (404, DNS, refused)",
       "Cited pages scraped: loaded", "Cited pages scraped: refused", f"Cited pages naming {BRAND}", "Notes"]
 ws.append(H1)
 cit_rows = []
-for r in sorted(rows, key=lambda r: (order.index(r["prompt"]), ["ChatGPT", "Claude", "Gemini", "Perplexity", "Grok"].index(r["llm"]))):
-    key = (r["llm"], r["prompt"]); pnm = pnum[r["prompt"]]; pcls = "Branded" if r["prompt"] in branded else "Unbranded"
+for r in sorted(rows, key=lambda r: (order.index(r["prompt"]), (PLATFORM_ORDER.index(r["llm"]) if r["llm"] in PLATFORM_ORDER else len(PLATFORM_ORDER)))):
+    key = (r["llm"], r["prompt"]); pnm = pnum[r["prompt"]]; pcls = ("Branded" if r["prompt"] in branded else "Unbranded") if HAS_SETS else _lane[r["prompt"]]
     t = r.get("response") or ""; tn = norm_text = re.sub(r"^https?://(www\.)?", "", t.lower())
     g = r.get("grounding") or {}
-    sup = {norm(u) for s in g.get("supports", []) for u in (s.get("urls") or [])}
-    ret = {norm(x.get("url")) for x in g.get("retrieved", [])}
+    sup = {norm(u) for s in (g.get("supports") or []) for u in (s.get("urls") or [])}
+    ret = {norm(x.get("url")) for x in (g.get("retrieved") or [])}
     wrappers = len(WRAP.findall(t))
     aid = ans_ids.get(key, "")
-    ret_rows = retrieved.get((r["llm"], pcls.lower(), aid), [])
+    ret_rows = retrieved.get((r["llm"], pcls.lower(), aid)) or retrieved_any.get((r["llm"], aid), [])
     n_text = n_api = n_demask = 0
     loaded = refused = naming = 0
     for c in r["citations"]:
@@ -124,7 +139,7 @@ for r in sorted(rows, key=lambda r: (order.index(r["prompt"]), ["ChatGPT", "Clau
         if bc: naming += 1
         h = host(u); rt = root(h)
         typ = "owned" if rt in owned else (cls.get(h) or cls.get(rt))
-        basis = ("Manual decision after review: " + DECIDED[rt]) if rt in DECIDED else ("Manual check: " + MANUAL[rt] if rt in MANUAL else ("Brand domain supplied for the run" if rt in owned else "Classification pass (run-time types plus one model pass), exceptions reviewed"))
+        basis = ("Manual decision after review: " + (LABEL.get(DECIDED[rt]) or LABEL.get(typ, typ or "Unclassified"))) if rt in DECIDED else ("Manual check: " + MANUAL[rt] if rt in MANUAL else ("Brand domain supplied for the run" if rt in owned else "Classification pass (run-time types plus one model pass), exceptions reviewed"))
         dups = dup_url.get((r["llm"], r["prompt"], nu), 0)
         pcr = pc.get(u, {})
         cit_rows.append([len(cit_rows) + 1, pnm, pcls, r["prompt"], r["llm"], u, rt, chan,
@@ -135,15 +150,15 @@ for r in sorted(rows, key=lambda r: (order.index(r["prompt"]), ["ChatGPT", "Clau
     if len(t) > CELL_MAX: notes.append(f"Response is {len(t):,} characters; the cell holds the first {CELL_MAX:,}; the full text is in the Raw Run file 01_answers.csv.")
     if len(t) > 100000: notes.append("Runaway repetition in this answer (the agent looped); every count in this workbook is per answer so it does not inflate any figure.")
     if not r["citations"]: notes.append("The agent returned no citations for this answer.")
-    ws.append([pnm, pcls, r["prompt"], r["llm"], MODEL.get(r["llm"], r.get("model_id") or ""),
-               "Yes" if r.get("grounded") else "No",
-               f"{len(g.get('queries', []))} agent searches; {len(g.get('retrieved', []))} pages read; {len(g.get('supports', []))} claims supported",
+    ws.append([pnm, pcls, r["prompt"], r["llm"], model_of(r),
+               "Yes" if (r.get("grounded_flag") if "grounded_flag" in r else r.get("grounded")) else "No",
+               f"{len((g.get('queries') or []))} agent searches; {len((g.get('retrieved') or []))} pages read; {len((g.get('supports') or []))} claims supported",
                (t[:200].replace(chr(10), ' ') + ('…' if len(t) > 200 else '')), t[:CELL_MAX], len(t), len(r["citations"]), n_text, n_api, n_demask,
                sum(1 for x in ret_rows if (x.get("cited_in_answer") or "").lower() != "true"),
                dup.get(key, 0), dead.get(key, 0), loaded, refused, naming, " ".join(notes)])
 
 ws2 = wb.create_sheet("Citations")
-H2 = ["Citation #", "Prompt #", "Prompt set", "Prompt", "Platform", "Cited URL (final, after resolution)", "Domain root", "Delivery channel",
+H2 = ["Citation #", "Prompt #", SETCOL, "Prompt", "Platform", "Cited URL (final, after resolution)", "Domain root", "Delivery channel",
       "Demasked from a Google redirect", "Duplicate handling", "Page scrape", "Page title (as scraped)", f"{BRAND} named on page (count)",
       "Published date (where the page carries one)", "Source type", "Classification basis", "Verification notes"]
 ws2.append(H2)
@@ -154,7 +169,7 @@ readme = [
     [f"{BRAND} AI Visibility Audit: data completeness and veracity workbook"],
     [f"Prepared by innate c3{(' for ' + CLIENT) if CLIENT else ''}, {RUN_DATE}. Evidence only; the findings are in the separate report."],
     [""],
-    ["What was run", f"{len(branded)} branded and {len(unb)} unbranded prompts asked of {', '.join(sorted({r['llm'] for r in rows}))} on {RUN_DATE}; {len(rows)} answers. Every API call carried the same citation request."],
+    ["What was run", (f"{len(branded)} branded and {len(unb)} unbranded prompts" if HAS_SETS else f"{len(order)} prompts") + f" asked of {', '.join(sorted({r['llm'] for r in rows}))} on {RUN_DATE}; {len(rows)} answers. Every API call carried the same citation request."],
     ["Answers tab", "One row per prompt and platform. The full response is the agent's verbatim output (cells cap at 49,000 characters; the complete text of any longer answer is in the Raw Run file 01_answers.csv)."],
     ["Search ran", "Whether the platform ran a live web search for the answer. 'Retrieval evidence' counts the agent searches it ran, the pages it read and the claims it supported with a source, where the platform exposes them: Claude reports all three; Gemini reports pages read and claims supported; ChatGPT reports claims supported; Perplexity reports pages read and sometimes claims; Grok reports claims supported. A zero means that platform does not expose the figure, not that the step did not happen."],
     ["Delivery channels", "Written in the answer text: a link the agent put in its prose. Google redirect, demasked: Gemini writes links as vertexaisearch redirect URLs; we resolved each to its final page. API citation channel: a source the platform attached as a structured annotation or grounding support rather than in the prose. API retrieval list: a page the platform reports having read, cited through the API. Payload citation: the resolver matched a link whose written form differs from the final URL (tracking parameters, trailing punctuation)."],
@@ -195,7 +210,7 @@ CHIP = {
     "Reference source (Wikipedia, encyclopedias)": ("E6E6E6", "333333"), "Social media": ("E3DDF5", "3E2A7A"),
     "Community / forum": ("F3E0F0", "6B2A62"), "Aggregator, directory or data site": ("E0F0EA", "1F5A44"),
     "Government, regulator or association": ("DDE7F7", "1F3F7A"), "Retail / marketplace": ("FFF2CC", "6B5A00"),
-    "Review site": ("FDE9D9", "7A3E10"), "Unrelated company with a similar name": ("F1F3F4", "5F6368"),
+    "Review site": ("FDE9D9", "7A3E10"), "Unrelated namesake (place, organization, or company)": ("F1F3F4", "5F6368"),
 }
 def style_sheet(sheet, widths, chip_cols, long_cols=(), row_h=None, first_data_row=2):
     for i, w in enumerate(widths, 1): sheet.column_dimensions[get_column_letter(i)].width = w
@@ -220,7 +235,7 @@ def style_sheet(sheet, widths, chip_cols, long_cols=(), row_h=None, first_data_r
             fill, ink = CHIP.get(v, ("F1F3F4", "5F6368"))
             sheet.conditional_formatting.add(rng, CellIsRule(operator="equal", formula=['"' + v + '"'], fill=PatternFill("solid", fgColor=fill, bgColor=fill), font=Font(name="Roboto", size=10, bold=True, color=ink)))
 
-PLATFORMS = ["ChatGPT", "Claude", "Gemini", "Perplexity", "Grok"]; SETS = ["Branded", "Unbranded"]; YN = ["Yes", "No"]
+PLATFORMS = PLATFORM_ORDER; SETS = ["Branded", "Unbranded"]; YN = ["Yes", "No"]
 CHANNELS = ["Written in the answer text", "Written in the answer text as a Google redirect, demasked to the final URL",
             "API citation channel (structured annotation / grounding support)", "API retrieval list (page the agent read and cited through the API)",
             "Payload citation (form in the answer differs; matched by the resolver)"]
