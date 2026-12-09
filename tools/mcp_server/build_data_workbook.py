@@ -119,7 +119,14 @@ for r in sorted(rows, key=lambda r: (order.index(r["prompt"]), (PLATFORM_ORDER.i
         u = c["url"]; nu = norm(u)
         in_text = nu in tn
         in_sup, in_ret = nu in sup, nu in ret
-        if in_text:
+        # A redirect is flagged from the record first: _apply_url_resolution keeps
+        # the agent's original link as original_url when it differs from the final
+        # one. The text heuristic below is the fallback for payloads built before
+        # Dec 9, 2026, which carry no original_url (and flagged nothing on Gemini).
+        from_redirect = bool(WRAP.search(c.get("original_url") or ""))
+        if from_redirect:
+            chan = "Written in the answer text as a Google redirect, demasked to the final URL" if in_text else "Google redirect, demasked to the final URL"; n_demask += 1
+        elif in_text:
             chan = "Written in the answer text"
         elif wrappers and (in_sup or in_ret):
             chan = "Written in the answer text as a Google redirect, demasked to the final URL"; n_demask += 1
@@ -143,7 +150,7 @@ for r in sorted(rows, key=lambda r: (order.index(r["prompt"]), (PLATFORM_ORDER.i
         dups = dup_url.get((r["llm"], r["prompt"], nu), 0)
         pcr = pc.get(u, {})
         cit_rows.append([len(cit_rows) + 1, pnm, pcls, r["prompt"], r["llm"], u, rt, chan,
-                         "Yes" if chan.startswith("Written in the answer text as a Google redirect") else "No",
+                         "Yes" if ("Google redirect" in chan) else "No",
                          f"{dups} repeat(s) of this page removed from this answer" if dups else "None",
                          st, (p.get("title") or "")[:200], bc, pcr.get("published") or "", LABEL.get(typ, typ or "Unclassified"), basis, ""])
     notes = []

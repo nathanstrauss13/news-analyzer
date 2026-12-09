@@ -8807,7 +8807,16 @@ def _apply_url_resolution(all_responses, url_map, dropped_out=None, merged_out=N
                                            'url': final, 'original_url': c.get('url')})
                     continue
                 _finals.add(_key)
-                new_cits.append({'url': final, 'domain': host})
+                kept = {'url': final, 'domain': host}
+                if c.get('url') and c['url'] != final:
+                    # Keep the link as the agent returned it (a Vertex grounding
+                    # redirect, an old URL, a tracking variant) so the data
+                    # workbook can flag redirects from the record instead of
+                    # guessing from the answer text. Cape, Dec 9, 2026: the
+                    # Dec 2 workbook's "Demasked" column was No on every row
+                    # because Gemini's text carries no redirect wrappers.
+                    kept['original_url'] = c['url']
+                new_cits.append(kept)
             except Exception:
                 dropped += 1
                 _drop(r, c, 'unparseable final URL')
