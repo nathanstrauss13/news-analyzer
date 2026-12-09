@@ -12128,6 +12128,17 @@ _MCP_NAMED_PROFILES = {
         "boards": [
             {"slug": "coco-tranche0-findings", "label": "Coco Robotics Tranche 0 findings data", "data_file": "data/coco_findings.json"},
         ],
+    },    # Cape: the Dec 2, 2026 AI Perception Audit run of record (the 500 answers
+    # the Dec 9 deck counts; the 50 namesake-control answers are not served).
+    # All 100 questions name Cape, so prompt_sets puts them all in "branded"
+    # and prompt_classes carries each question's topic for compare_runs.
+    "cape": {
+        "client": "cape",
+        "audits": [
+            {"slug": "98795ab92e", "label": "Cape — AI Perception Audit, December 2026 (100 questions x 5 agents, 500 answers, collected December 2, 2026)",
+             "run_date": "2026-12-02", "classes_file": "data/cape_dec2026_classes.json",
+             "evidence_file": "data/cape_dec2026_checks.json", "evidence_mode": "replace"},
+        ],
     },
 }
 
