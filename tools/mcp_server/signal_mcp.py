@@ -631,6 +631,12 @@ def outlet_profile(slug: str, domain: str) -> dict:
                 answers.add((r.get("llm"), r.get("prompt")))
                 agents.add(r.get("llm"))
     sov = next((o for o in (p.get("outlet_sov") or []) if _root(o.get("domain", "")) == root), None)
+    # The stored SoV metric is defined on unbranded answers. An audit with no
+    # unbranded questions has no such scope, so the block is withheld rather
+    # than shown under a label it does not meet.
+    sov_withheld = bool(sov) and not unb
+    if sov_withheld:
+        sov = None
     sov_facts = None
     if sov:
         sov_facts = {k: sov.get(k) for k in
@@ -658,7 +664,9 @@ def outlet_profile(slug: str, domain: str) -> dict:
             "share_of_voice": sov_facts,
             "share_of_voice_scope": "unbranded answers only (the platform's stored SoV "
                                     "metric) — compare it with citations_unbranded_answers, "
-                                    "never with the all-answers count" if sov_facts else None,
+                                    "never with the all-answers count" if sov_facts else (
+                                        "not applicable: this audit has no unbranded questions, "
+                                        "so share of voice is not reported" if sov_withheld else None),
             "page_evidence": pages[:20],
             "page_evidence_source": ev_note,
             "convention": _convention(p)}

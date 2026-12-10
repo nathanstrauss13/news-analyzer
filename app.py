@@ -12137,7 +12137,8 @@ _MCP_NAMED_PROFILES = {
         "audits": [
             {"slug": "98795ab92e", "label": "Cape — AI Perception Audit, December 2026 (100 questions x 5 agents, 500 answers, collected December 2, 2026)",
              "run_date": "2026-12-02", "classes_file": "data/cape_dec2026_classes.json",
-             "evidence_file": "data/cape_dec2026_checks.json", "evidence_mode": "replace"},
+             "evidence_file": "data/cape_dec2026_checks.json", "evidence_mode": "replace",
+             "qa_verified": True},   # PD QA pass Dec 10, 2026 (Cape/report/PD_DECK_RECOUNT_2026-12-08.md)
         ],
     },
 }
